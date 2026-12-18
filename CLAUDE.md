@@ -3,7 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## What This Is
-Personal dotfiles managed with [GNU Stow](https://www.gnu.org/software/stow/). Each top-level directory (`nvim/`, `zsh/`, `tmux/`, `kitty/`, `git/`, `claude/`, `dots/`) is a stow package — its contents mirror the home directory structure and get symlinked into `~`.
+Personal dotfiles managed with [GNU Stow](https://www.gnu.org/software/stow/). Each top-level directory (`nvim/`, `zsh/`, `tmux/`, `kitty/`, `git/`, `claude/`, `dots/`, `brain/`, `homebase/`, `scribe/`) is a stow package: its contents mirror the home directory structure and get symlinked into `~`.
 
 ## Commands
 - **Install everything**: `~/dotfiles/dots/.local/bin/dots` (runs `brew bundle` then `stow --no-folding */`)
@@ -11,6 +11,8 @@ Personal dotfiles managed with [GNU Stow](https://www.gnu.org/software/stow/). E
 - **Stow a single package**: `stow --no-folding <package>` (e.g., `stow --no-folding nvim`)
 - **Format Lua files**: `stylua <file>`
 - **Session hub**: `prefix + s` (tmux popup running `hub`), an fzf picker over running tmux sessions (● switch into) and projects (○ launch a smug `claude`/`nvim`/`shell` session). Sorted needs-you → done → working → idle → launchable, using the real `@claude_state` set by `hooks/notify.mjs` (falling back to a window-activity guess for sessions started before the hook). Replaces the old rally/switch/Claude bindings. The `rally` script still exists for direct project launch.
+- **Homebase**: `prefix + h` (`home`) jumps to a `home` tmux session with a live Ink dashboard of every active brain project (Claude session state, git state, resumable sessions, loose ends) and a concierge Claude. The collector writes `~/.cache/homebase/state.json`; see `homebase/README.md`. Tests: `cd homebase && npm run check`.
+- **Scribe**: `scribe "<name>"` records the microphone until Ctrl+C, then transcribes on this machine with whisper.cpp into `~/brain/inbox/` (audio kept in `~/Recordings/scribe/`). `scribe file <audio>` redoes a transcript; `scribe setup` fetches the models on a new machine. One file: `scribe/.local/bin/scribe`.
 - **Parallel worktrees**: `wt add <branch>` (creates a sibling git worktree, copies gitignored `.env*` files into it, assigns a free `PORT` in `.env.local`, and opens a smug/Claude session); `wt rm <branch>`, `wt ls`
 - **Install tmux plugins**: In a tmux session, press `C-a I` (capital I)
 - **Set up Claude Code on a new machine**: `claude-bootstrap` (idempotent — registers plugin marketplaces, installs plugins, adds the Sanity user-scope MCP server from `$SANITY_MCP_TOKEN`)
@@ -42,7 +44,7 @@ The `--no-folding` flag ensures stow creates individual symlinks rather than sym
 - Plugin manager: **tpm** (installed via Homebrew, run line at bottom of `tmux.conf`)
 - Project launchers (`tmux/.local/bin/`): `hub` (the session hub) and `rally` pick a project from `~/dotfiles/` and `~/Code/*` and open a smug session; `wt` does the same for a worktree. Shared list/launch logic lives in `_session-lib.sh` (sourced by all three).
 - Smug templates in `tmux/.config/smug/` define session layouts (default opens claude / nvim / shell)
-- Key bindings: `prefix + s` opens the session hub (popup), `prefix + BSpace` (or built-in `L`) toggles to the last session, `prefix + !` kills session, `|`/`-` for splits, `prefix + r` reloads the config
+- Key bindings: `prefix + s` opens the session hub (popup), `prefix + h` jumps to the homebase `home` session, `prefix + BSpace` (or built-in `L`) toggles to the last session, `prefix + !` kills session, `|`/`-` for splits, `prefix + r` reloads the config
 - Pane/window indexes start at 1, mouse enabled, vim-tmux-navigator for seamless pane movement
 
 ### Zsh (`zsh/`)

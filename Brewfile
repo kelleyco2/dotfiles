@@ -106,3 +106,7 @@ vscode "wallabyjs.console-ninja"
 vscode "wix.vscode-import-cost"
 vscode "yoavbls.pretty-ts-errors"
 vscode "zxh404.vscode-proto3"
+# Speech to text on this machine, for scribe
+brew "whisper-cpp"
+# Records and converts audio, for scribe
+brew "ffmpeg"

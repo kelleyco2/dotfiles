@@ -1,0 +1,135 @@
+#!/bin/bash
+# scribe: record a conversation from the microphone, then turn it into text
+# with whisper.cpp on this machine. Nothing is sent anywhere.
+#
+#   scribe [name]                 record until Ctrl+C, then transcribe
+#   scribe file <audio> [name]    transcribe a recording that already exists
+#   scribe mics                   list microphones
+#   scribe setup                  fetch the two models on a new machine
+#
+# The transcript lands in the brain's inbox as markdown. The audio is kept
+# outside the vault (it is large and private) so a transcript can be redone.
+#
+# Settings, all optional:
+#   SCRIBE_MIC     microphone name as `scribe mics` shows it
+#   SCRIBE_PROMPT  names and words to spell right, comma separated
+#   SCRIBE_MODEL   path to a ggml whisper model
+#   SCRIBE_AUDIO   where recordings are kept
+set -uo pipefail
+
+BRAIN="${BRAIN_PATH:-$HOME/brain}"
+MODEL="${SCRIBE_MODEL:-$HOME/.local/share/scribe/ggml-large-v3-turbo-q5_0.bin}"
+VAD="${SCRIBE_VAD:-$HOME/.local/share/scribe/ggml-silero-v5.1.2.bin}"
+AUDIO_DIR="${SCRIBE_AUDIO:-$HOME/Recordings/scribe}"
+MIC="${SCRIBE_MIC:-MacBook Pro Microphone}"
+PROMPT="${SCRIBE_PROMPT:-Cooper Kelley, Alex Leonardi, Tailwater, Claude, Homestead, second brain.}"
+
+die() { echo "scribe: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null || die "$1 is not installed (brew install $2)"; }
+slug() { echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g'; }
+
+mics() {
+  ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 |
+    sed -n '/audio devices/,$p' | sed -nE 's/.*\] \[[0-9]+\] (.*)/\1/p'
+  return 0 # ffmpeg always exits with an error after listing
+}
+
+transcribe() { # <audio> <name> <started, as "YYYY-MM-DD HH:MM">
+  local audio="$1" name="$2" started="$3"
+  need whisper-cli whisper-cpp
+  [ -f "$MODEL" ] || die "no whisper model at $MODEL. Run: scribe setup"
+  [ -s "$audio" ] || die "the recording is empty: $audio"
+
+  local wav="$audio" tmp=""
+  case "$audio" in
+    *.wav) ;;
+    *) tmp="$(mktemp -t scribe).wav"; wav="$tmp"
+       ffmpeg -hide_banner -loglevel error -y -i "$audio" -ac 1 -ar 16000 -c:a pcm_s16le "$wav" || die "could not read $audio" ;;
+  esac
+
+  local secs mins
+  secs=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$wav" 2>/dev/null | cut -d. -f1)
+  mins=$(( (${secs:-0} + 59) / 60 ))
+  echo "Turning about $mins min of audio into text. This takes a minute or two for an hour."
+
+  local day stamp out raw
+  day="${started%% *}"; stamp="$(echo "${started##* }" | tr -d ':')"
+  out="$BRAIN/inbox/$day-$stamp-$(slug "$name").md"
+  raw="$(mktemp -t scribe)"
+  mkdir -p "$BRAIN/inbox"
+
+  # Whisper invents sentences for silence. With the voice-detection model it
+  # only hears the stretches where someone is talking.
+  local vad=()
+  # A loose threshold and half a second of padding, so the first words of a
+  # sentence are not cut off.
+  [ -f "$VAD" ] && vad=(--vad -vm "$VAD" -vt 0.35 -vp 500)
+  if ! whisper-cli -m "$MODEL" -f "$wav" -l en -np -sns --prompt "$PROMPT" ${vad[@]+"${vad[@]}"} >"$raw" 2>"$raw.err"; then
+    cat "$raw.err" >&2; die "whisper failed. The audio is safe at $audio; run: scribe file \"$audio\" \"$name\""
+  fi
+  [ -n "$tmp" ] && rm -f "$tmp"
+
+  {
+    printf -- '---\ntitle: %s\ntype: inbox\nupdated: %s\ntags: [transcript]\n---\n\n' "$name" "$day"
+    printf 'Recorded %s, about %s min. Transcribed on this machine by whisper.cpp. Speakers are not told apart, and names may be misheard.\n\nAudio: `%s`\n\n' "$started" "$mins" "$audio"
+    # "[00:01:05.000 --> 00:01:09.000]  text" becomes "[1:05] text"
+    sed -nE 's/^\[([0-9]+):([0-9]+):([0-9]+)\.[0-9]+ --> [^]]*\] +(.*)$/\1 \2 \3 \4/p' "$raw" |
+      # Whisper sometimes writes a sentence twice in a row. Someone repeating four
+      # or more words exactly within ten seconds is rare, so that second copy is dropped.
+      awk '{ h=$1+0; m=$2+0; s=$3; at=h*3600+m*60+s; $1=$2=$3=""; sub(/^ +/, ""); if ($0 == "") next;
+             if ($0 == last && NF >= 4 && at - lastAt < 10) next; last = $0; lastAt = at;
+             if (h) printf "[%d:%02d:%s] %s\n", h, m, s, $0; else printf "[%d:%s] %s\n", m, s, $0 }'
+  } >"$out"
+  rm -f "$raw" "$raw.err"
+
+  local words; words=$(sed '1,/^Audio:/d' "$out" | wc -w | tr -d ' ')
+  [ "$words" -gt 0 ] || echo "Warning: no words came out. Check the microphone with: scribe mics" >&2
+  echo "Transcript ($words words): $out"
+  echo "Audio kept at: $audio"
+}
+
+record() { # [name]
+  local name="${1:-Conversation}"
+  need ffmpeg ffmpeg
+  local found; found="$(mics)"
+  grep -qxF "$MIC" <<<"$found" || die "no microphone called \"$MIC\". Yours are:
+$(sed 's/^/  /' <<<"$found")
+Pick one with SCRIBE_MIC=\"...\" scribe"
+  [ -f "$MODEL" ] || die "no whisper model at $MODEL"
+
+  local started day stamp audio
+  started="$(date '+%Y-%m-%d %H:%M')"; day="${started%% *}"; stamp="$(date '+%H%M')"
+  mkdir -p "$AUDIO_DIR"
+  audio="$AUDIO_DIR/$day-$stamp-$(slug "$name").wav"
+
+  echo "Recording \"$name\" from $MIC."
+  echo "Press Ctrl+C when you are done. The text comes after."
+  # Ctrl+C goes to ffmpeg, which closes the file cleanly; this script carries on.
+  trap ':' INT
+  # -nostdin: a stray keypress must not end the recording. caffeinate keeps the Mac awake.
+  caffeinate -i ffmpeg -nostdin -hide_banner -loglevel error -stats -f avfoundation -i ":$MIC" -ac 1 -ar 16000 -c:a pcm_s16le -y "$audio"
+  trap - INT
+  echo
+  [ -s "$audio" ] || die "nothing was recorded. If this is the first run, allow the microphone for your terminal in System Settings, Privacy & Security, Microphone."
+  transcribe "$audio" "$name" "$started"
+}
+
+setup() {
+  need whisper-cli whisper-cpp; need ffmpeg ffmpeg
+  local hf="https://huggingface.co"
+  mkdir -p "$(dirname "$MODEL")" "$(dirname "$VAD")"
+  [ -f "$MODEL" ] || { echo "Fetching the whisper model (about 570 MB)."; curl -fL --progress-bar -o "$MODEL" "$hf/ggerganov/whisper.cpp/resolve/main/$(basename "$MODEL")" || die "could not fetch the whisper model"; }
+  [ -f "$VAD" ] || { echo "Fetching the voice-detection model."; curl -fL --progress-bar -o "$VAD" "$hf/ggml-org/whisper-vad/resolve/main/$(basename "$VAD")" || die "could not fetch the voice-detection model"; }
+  echo "Ready. Microphones:"; mics | sed 's/^/  /'
+}
+
+case "${1:-}" in
+  mics) mics ;;
+  setup) setup ;;
+  file)
+    [ -n "${2:-}" ] || die "usage: scribe file <audio> [name]"
+    [ -f "$2" ] || die "no such file: $2"
+    transcribe "$2" "${3:-$(basename "${2%.*}")}" "$(date -r "$2" '+%Y-%m-%d %H:%M')" ;;
+  -h|--help|help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) record "$@" ;;
+esac
