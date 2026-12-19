@@ -12,7 +12,7 @@
     {
       "name": "matrix-rain",
       "source": "./matrix-rain",
-      "description": "Matrix rain above the prompt while Claude works; /rain on|off|<rows>"
+      "description": "Matrix rain or snowfall above the prompt while Claude works; /rain on|off|<rows>|theme <name>"
     },
     {
       "name": "vercel-deploys",

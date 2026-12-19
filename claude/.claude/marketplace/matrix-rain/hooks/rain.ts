@@ -1,15 +1,28 @@
 // The rain simulation: pure, no `$`, so tests can step it with a seeded random.
 
 export type Mode = 'work' | 'blocked'
+export type Palette = 'matrix' | 'holiday' | 'red'
+
+// What the strip draws each frame; one implementation per theme.
+export interface Sim {
+  columns: number
+  rows: number
+  readonly isEmpty: boolean
+  resize(columns: number, rows: number): void
+  addWord(word: string): void
+  step(dt: number, intensity: number, isRaining: boolean): void
+  cells(mode: Mode): Uint32Array
+}
 
 type Drop = {
   head: number // row of the bright head, fractional; starts above the strip
   speed: number // rows per second
   glyphs: number[] // index 0 is the head, then up the tail
   isWord: boolean
+  isRed: boolean // every drop under the red palette, about half under holiday
 }
 
-const DEFAULT_COLOR = 0x01000000
+export const DEFAULT_COLOR = 0x01000000
 // Half-width katakana plus digits: the film's alphabet, all width-1 BMP.
 const KANA: number[] = []
 for (let c = 0xff66; c <= 0xff9d; c++) KANA.push(c)
@@ -17,17 +30,19 @@ for (let c = 0x30; c <= 0x39; c++) KANA.push(c)
 
 const LEVELS = 10 // brightness steps down a tail; keeps the palette well under the 1024 pairs
 
-export class Rain {
+export class Rain implements Sim {
   columns: number
   rows: number
   private drops: (Drop | null)[]
   private words: string[] = []
   private random: () => number
+  private palette: Palette
 
-  constructor(columns: number, rows: number, random: () => number = Math.random) {
+  constructor(columns: number, rows: number, random: () => number = Math.random, palette: Palette = 'matrix') {
     this.columns = columns
     this.rows = rows
     this.random = random
+    this.palette = palette
     this.drops = Array.from({ length: columns }, () => null)
   }
 
@@ -65,6 +80,7 @@ export class Rain {
       speed: (5 + 17 * intensity) * (0.6 + this.random() * 0.8),
       glyphs,
       isWord: word !== undefined,
+      isRed: this.palette === 'red' || (this.palette === 'holiday' && this.random() < 0.5),
     }
   }
 
@@ -105,20 +121,23 @@ export class Rain {
         if (y < 0 || y >= this.rows) continue
         const k = (y * this.columns + x) * 3
         out[k] = drop.glyphs[j] ?? 0x30
-        out[k + 1] = color(mode, j, drop.glyphs.length, drop.isWord)
+        out[k + 1] = color(mode, j, drop.glyphs.length, drop.isWord, drop.isRed)
       }
     }
     return out
   }
 }
 
-export function color(mode: Mode, j: number, length: number, isWord: boolean): number {
-  if (j === 0) return mode === 'blocked' ? 0xfff2c8 : 0xd8ffe0
+export function color(mode: Mode, j: number, length: number, isWord: boolean, isRed = false): number {
+  if (j === 0) return mode === 'blocked' ? 0xfff2c8 : isRed ? 0xffe0d8 : 0xd8ffe0
   const level = Math.min(LEVELS - 1, Math.floor((j / Math.max(1, length)) * LEVELS))
   const fade = 1 - (level / LEVELS) * 0.85
-  if (mode === 'blocked') return (Math.round(255 * fade) << 16) | (Math.round(0xb0 * fade) << 8)
-  if (isWord) return (Math.round(0x70 * fade) << 16) | (Math.round(255 * fade) << 8) | Math.round(0xb0 * fade)
-  return (Math.round(255 * fade) << 8) | Math.round(0x41 * fade)
+  const rgb = (r: number, g: number, b: number) =>
+    (Math.round(r * fade) << 16) | (Math.round(g * fade) << 8) | Math.round(b * fade)
+  if (mode === 'blocked') return rgb(255, 0xb0, 0)
+  // Word drops carry a lighter tint of their hue so they read apart from the random glyphs.
+  if (isRed) return isWord ? rgb(255, 0x80, 0x90) : rgb(255, 0x28, 0x30)
+  return isWord ? rgb(0x70, 255, 0xb0) : rgb(0, 255, 0x41)
 }
 
 export function toBase64(cells: Uint32Array): string {

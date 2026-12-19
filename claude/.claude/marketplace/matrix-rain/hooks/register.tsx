@@ -1,8 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import { Rain, toBase64 } from './rain'
-import type { Mode } from './rain'
+import { toBase64 } from './rain'
+import type { Mode, Sim } from './rain'
+import { create, isTheme, resolve, THEMES } from './themes'
+import type { Look, Theme } from './themes'
 
 // Mounts the strip: true from a prompt until the last drop drains after the turn.
 const isRaining = atom({ plugin: 'matrix-rain', key: 'isRaining' } as const, false)
@@ -10,6 +12,8 @@ const isRaining = atom({ plugin: 'matrix-rain', key: 'isRaining' } as const, fal
 const isOff = atom({ plugin: 'matrix-rain', key: 'isOff' } as const, false)
 // Rows tall, /rain <rows>, remembered too. The band slot caps it at about half the terminal.
 const height = atom({ plugin: 'matrix-rain', key: 'height' } as const, 12)
+// /rain theme <name>, remembered too. `auto` follows the calendar.
+const theme = atom({ plugin: 'matrix-rain', key: 'theme' } as const, 'auto' as Theme)
 
 const DEFAULT_ROWS = 12
 const MAX_ROWS = 60
@@ -18,7 +22,8 @@ const FRAME_MS = 66 // about 15 fps: smooth enough for rain, light on CPU
 const KEY = 'rain'
 
 // Module state: a hot reload starts it over, which is fine for weather.
-const rain = new Rain(80, DEFAULT_ROWS)
+let look: Look = 'matrix'
+let rain: Sim = create(look, 80, DEFAULT_ROWS)
 let isWorking = false
 let mode: Mode = 'work'
 let chars = 0 // output characters since the last frame
@@ -48,10 +53,21 @@ function frame($: EngineInterface) {
   if (site) void $.ui.blit({ requestId: site, key: KEY, cells: toBase64(rain.cells(mode)) })
 }
 
+// Swaps the simulation when the theme, or the date under `auto`, asks for another look.
+async function applyTheme($: EngineInterface): Promise<Look> {
+  const want = resolve(await read($, theme), await $.clock.now())
+  if (want !== look) {
+    look = want
+    rain = create(look, rain.columns, rain.rows)
+  }
+  return look
+}
+
 async function begin($: EngineInterface) {
   isWorking = true
   mode = 'work'
   if (await read($, isOff)) return
+  await applyTheme($)
   // Ticker first: setting isRaining redraws at once, and the strip draws only while the ticker runs.
   ticker ??= $.clock.every(FRAME_MS, () => frame($))
   await update($, isRaining, () => true)
@@ -73,14 +89,16 @@ export const register: Register = on => {
     await update($, isRaining, () => false)
     await $.command.register({
       name: 'rain',
-      description: 'Turn the Matrix rain on or off (remembered across sessions)',
-      argumentHint: '[on|off|<rows>]',
+      description: 'Rain above the prompt: on, off, height, or theme (remembered across sessions)',
+      argumentHint: '[on|off|<rows>|theme <auto|matrix|red|holiday|snow>]',
       immediate: true,
     })
     const stored = (await $.store.get('isOff').catch(() => false)) === true
     await update($, isOff, () => stored)
     const rows = await $.store.get('height').catch(() => undefined)
     if (typeof rows === 'number') await update($, height, () => rows)
+    const name = await $.store.get('theme').catch(() => undefined)
+    if (isTheme(name)) await update($, theme, () => name)
 
     return next(e)
   })
@@ -92,6 +110,17 @@ export const register: Register = on => {
       await $.store.set('height', rows)
       await update($, height, () => rows)
       return { text: `Rain height ${rows} rows (capped at what the space above the prompt allows).` }
+    }
+    const words = arg.split(/\s+/)
+    const name = words[0] === 'theme' ? words[1] : arg
+    if (words[0] === 'theme' && !isTheme(name)) {
+      return { text: `Theme ${await read($, theme)}. Choose one of: ${THEMES.join(', ')}.` }
+    }
+    if (isTheme(name)) {
+      await $.store.set('theme', name)
+      await update($, theme, () => name)
+      const shown = await applyTheme($)
+      return { text: name === 'auto' ? `Theme auto (${shown} today).` : `Theme ${name}.` }
     }
     const off = arg === 'off' ? true : arg === 'on' ? false : !(await read($, isOff))
     await $.store.set('isOff', off)
