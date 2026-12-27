@@ -34,7 +34,7 @@ except Exception:
 cwd = payload.get("cwd") or os.getcwd()
 repo = os.path.basename(cwd.rstrip("/"))
 path = payload.get("transcript_path")
-first_ts, topic = None, ""
+first_ts, topic, replied = None, "", False
 def local_hhmm(iso):
     dt = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone()
     return dt.strftime("%H:%M")
@@ -45,6 +45,8 @@ if path and os.path.exists(path):
                 o = json.loads(raw)
             except Exception:
                 continue
+            if o.get("type") == "assistant":
+                replied = True
             if o.get("type") != "user":
                 continue
             c = (o.get("message") or {}).get("content")
@@ -57,8 +59,11 @@ if path and os.path.exists(path):
                 first_ts = o["timestamp"]
             if t and not t.startswith("<") and not topic:
                 topic = " ".join(t.split())[:120]
-            if first_ts and topic:
+            if first_ts and topic and replied:
                 break
+# `claude plugin ...` commands and sessions opened then closed also end a session.
+if not replied:
+    sys.exit(0)
 now = datetime.datetime.now().strftime("%H:%M")
 start = local_hhmm(first_ts) if first_ts else now
 print("\t".join([start, now, repo, topic]))
@@ -67,7 +72,8 @@ PY
     [ -n "$line" ] || exit 0
     IFS=$'\t' read -r start end repo topic <<<"$line"
     "$BRAIN/bin/brain" session "$start" "$end" "$repo" "$topic" >/dev/null 2>&1
-    "$BRAIN/bin/brain" journal >/dev/null 2>&1
+    # Claude gives session-end hooks 1.5s; rendering the page takes longer than that.
+    nohup "$BRAIN/bin/brain" journal </dev/null >/dev/null 2>&1 &
     ;;
 esac
 exit 0
