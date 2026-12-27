@@ -10,6 +10,11 @@
       "description": "/next and /handoff update the second brain instantly, without a Claude turn"
     },
     {
+      "name": "flow",
+      "source": "./flow",
+      "description": "Braille dots above the prompt that move with what Claude is doing; /flow on|off|<rows>|theme <name>"
+    },
+    {
       "name": "matrix-rain",
       "source": "./matrix-rain",
       "description": "Matrix rain or snowfall above the prompt while Claude works; /rain on|off|<rows>|theme <name>"

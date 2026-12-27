@@ -1,0 +1,6 @@
+{
+  "name": "flow",
+  "version": "0.1.1",
+  "description": "A field of braille dots above the prompt that moves with what Claude is doing: motion is the action, color is the language, frozen amber means it is waiting on you. Rain and snow themes included",
+  "types": "./types/index.d.ts"
+}
