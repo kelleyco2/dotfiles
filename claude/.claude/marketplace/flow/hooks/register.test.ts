@@ -8,14 +8,14 @@ const BAND = {
   props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 10, bodyColumns: 60, scroll: { offset: 0, bodyRows: 10 }, view: {} },
 } as const
 
-function engine(on: On, store: Record<string, unknown> = {}, onBlit = (_cells: string) => {}) {
+function engine(on: On, store: Record<string, unknown> = {}, onBlit = (_cells: string) => {}, agents: () => unknown[] = () => []) {
   mock.store(on, store)
   const clock = mock.clock(on)
   on('session.start', async ($, e) => ({ cwd: e.cwd }))
   on('command.register', async ($, e) => ({ value: { command: e.name } }))
   on('turn.start', async ($, e) => ({ turnId: e.turnId }))
   on('turn.complete', async ($, e) => ({ text: e.answer }))
-  on('agent.list', async () => ({ value: [] }))
+  on('agent.list', async () => ({ value: agents() }) as never)
   on('ui.blit', async ($, e) => {
     if ('cells' in e && typeof e.cells === 'string') onBlit(e.cells)
     return { value: {} }
@@ -213,4 +213,37 @@ test('results, errors and denials pass through untouched, in every theme', async
       expect(await $.tool.call({ tool: 'Bash', command, tool_use_id: command })).toMatchObject(answer)
     }
   }
+})
+
+const ended = { answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' } as const
+async function backgroundAgent($: Engine, on: On, agents: () => unknown[]) {
+  const clock = engine(on, {}, () => {}, agents)
+  on('agent.spawn', async () => ({ model: 'haiku', agentId: 'sub' }))
+  await start($)
+  await turn($)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await $.agent.spawn({ prompt: 'x', parentModel: 'haiku' } as never)
+  await turn($, 'sub')
+  await clock.advance(1000)
+  await $.turn.complete({ ...ended, turnId: 'main' })
+  return { clock, isUp: async () => (await ui.find({ type: 'Raster' })) !== undefined }
+}
+
+test('a background agent keeps the strip up past the turn, until it ends', async ($, on) => {
+  const { clock, isUp } = await backgroundAgent($, on, () => [{ id: 'sub', status: 'running' }])
+  await clock.advance(12000)
+  expect(await isUp()).toBe(true)
+  await $.turn.complete({ ...ended, turnId: 'sub', agentId: 'sub' })
+  await clock.advance(3000)
+  expect(await isUp()).toBe(false)
+})
+
+test('an agent that vanished without a word does not hold the strip up', async ($, on) => {
+  let agents = [{ id: 'sub', status: 'running' }]
+  const { clock, isUp } = await backgroundAgent($, on, () => agents)
+  await clock.advance(6000)
+  expect(await isUp()).toBe(true)
+  agents = [{ id: 'sub', status: 'killed' }]
+  await clock.advance(9000)
+  expect(await isUp()).toBe(false)
 })

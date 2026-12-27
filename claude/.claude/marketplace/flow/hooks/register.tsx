@@ -7,7 +7,7 @@ import type { Mode, Sim } from './sim'
 import { create, isTheme, resolve, THEMES } from './themes'
 import type { Look, Theme } from './themes'
 
-// Mounts the strip: true from the start of a turn until the last of it fades after the end.
+// Mounts the strip: true from the start of a turn until the last of it fades, after the turn and its agents end.
 const isShowing = atom({ plugin: 'flow', key: 'isShowing' } as const, false)
 // /flow off, remembered across sessions in $.store.
 const isOff = atom({ plugin: 'flow', key: 'isOff' } as const, false)
@@ -21,10 +21,11 @@ const MAX_ROWS = 60
 const GAP = 1
 const FRAME_MS = 66 // about 15 fps: smooth enough, light on CPU
 const KEY = 'flow'
+const AGENT_CHECK_FRAMES = 75 // about 5 seconds
 // Tools that hold the turn on the person for as long as they run.
 const QUESTIONS = new Set(['AskUserQuestion', 'ExitPlanMode'])
 
-type Call = { tool: string; subject: string; isAsking: boolean; isAllowed: boolean }
+type Call = { agentId: string | undefined; tool: string; subject: string; isAsking: boolean; isAllowed: boolean }
 
 // Module state: a hot reload starts it over.
 let look: Look = 'braille'
@@ -36,12 +37,19 @@ let site: string | undefined // the band's requestId, once drawn
 let ticker: Timer | undefined
 const calls = new Map<string, Call>()
 const spawned = new Set<string>()
+const running = new Set<string>()
+let frames = 0
 
 const subjectOf = (input: Record<string, unknown>) => String(input.command ?? input.file_path ?? input.url ?? '')
 
 function mode(): Mode {
   for (const call of calls.values()) if (call.isAsking) return 'blocked'
   return 'work'
+}
+
+// Background agents outlive the turn that started them; a look that shows agents stays up for them.
+function isBusy(): boolean {
+  return isWorking || (running.size > 0 && sim.agentStart !== undefined)
 }
 
 function intensity(): number {
@@ -58,8 +66,9 @@ function frame($: EngineInterface) {
   rate = 0.85 * rate + 0.15 * (chars / dt)
   chars = 0
   const now = mode()
-  sim.step(dt, intensity(), isWorking, now)
-  if (!isWorking && sim.isEmpty) {
+  sim.step(dt, intensity(), isBusy(), now)
+  if (running.size > 0 && ++frames % AGENT_CHECK_FRAMES === 0) void dropLostAgents($)
+  if (!isBusy() && sim.isEmpty) {
     stop()
     void update($, isShowing, () => false)
     return
@@ -73,6 +82,7 @@ async function applyTheme($: EngineInterface): Promise<Look> {
   if (want !== look) {
     look = want
     sim = create(look, sim.columns, sim.rows)
+    for (const id of running) sim.agentStart?.(id)
   }
   return look
 }
@@ -81,12 +91,18 @@ async function applyTheme($: EngineInterface): Promise<Look> {
 async function dropLostAgents($: EngineInterface) {
   const list = await $.agent.list().catch(() => undefined)
   if (!list) return
-  const running = new Set(list.filter(a => a.status === 'running' || a.status === 'pending').map(a => a.id))
-  for (const id of spawned) {
-    if (running.has(id)) continue
-    spawned.delete(id)
-    sim.agentEnd?.(id)
-  }
+  const alive = new Set(list.filter(a => ['running', 'pending', 'waiting'].includes(a.status)).map(a => a.id))
+  for (const id of running) if (!alive.has(id)) endAgent(id)
+}
+
+function startAgent(id: string) {
+  running.add(id)
+  sim.agentStart?.(id)
+}
+
+function endAgent(id: string) {
+  running.delete(id)
+  sim.agentEnd?.(id)
 }
 
 async function begin($: EngineInterface) {
@@ -94,6 +110,10 @@ async function begin($: EngineInterface) {
   if (await read($, isOff)) return
   await applyTheme($)
   sim.newTurn?.()
+  await show($)
+}
+
+async function show($: EngineInterface) {
   // Ticker first: setting isShowing redraws at once, and the strip draws only while the ticker runs.
   ticker ??= $.clock.every(FRAME_MS, () => frame($))
   await update($, isShowing, () => true)
@@ -113,6 +133,7 @@ export const register: Register = on => {
     stop()
     isWorking = false
     calls.clear()
+    running.clear()
     await update($, isShowing, () => false)
     await $.command.register({
       name: 'flow',
@@ -155,7 +176,7 @@ export const register: Register = on => {
     if (off) {
       stop()
       await update($, isShowing, () => false)
-    } else if (isWorking) await begin($)
+    } else if (isBusy()) await show($)
 
     return { text: off ? 'Flow off. /flow on to bring it back.' : 'Flow on. It moves while Claude works.' }
   })
@@ -164,7 +185,10 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       await begin($)
       void dropLostAgents($)
-    } else if (spawned.has(e.agentId)) sim.agentStart?.(e.agentId)
+    } else if (spawned.has(e.agentId)) {
+      startAgent(e.agentId)
+      if (isBusy() && !(await read($, isOff))) await show($)
+    }
     return next(e)
   })
 
@@ -189,7 +213,7 @@ export const register: Register = on => {
     if (act && e.agentId !== undefined) sim.agentAct?.(e.agentId, act)
     const isMine = act !== undefined && e.agentId === undefined
     if (isMine) sim.start?.(id, act)
-    calls.set(id, { tool, subject: subjectOf(input), isAsking: QUESTIONS.has(tool), isAllowed: false })
+    calls.set(id, { agentId: e.agentId, tool, subject: subjectOf(input), isAsking: QUESTIONS.has(tool), isAllowed: false })
     try {
       const answer = await next(e)
       if (isMine) sim.finish?.(id, outcomeOf(act, { result: answer.result, isError: answer.isError }))
@@ -225,7 +249,7 @@ export const register: Register = on => {
     const answer = await next(e)
     if (answer.agentId !== undefined) {
       spawned.add(answer.agentId)
-      sim.agentStart?.(answer.agentId)
+      startAgent(answer.agentId)
     }
     return answer
   })
@@ -233,9 +257,9 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
       isWorking = false
-      calls.clear()
+      for (const [id, call] of calls) if (call.agentId === undefined) calls.delete(id)
       sim.endTurn?.()
-    } else sim.agentEnd?.(e.agentId)
+    } else endAgent(e.agentId)
     return next(e)
   })
 
