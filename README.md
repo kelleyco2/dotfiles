@@ -28,7 +28,7 @@ agent is doing, parallel git worktrees, and a Claude Code config that travels be
 ## ✨ Highlights
 
 - **🔮 Session hub** (`prefix + s`) — one fzf popup over running tmux sessions *and* launchable
-  projects, sorted so whatever needs you is on top. `Ctrl-X` kills one.
+  projects, most recently visited first, with a dot on whatever needs you. `Ctrl-X` kills one.
 
   ```
   🔮 ▮

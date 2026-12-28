@@ -2,11 +2,13 @@
 # Session hub: one fzf picker over running tmux sessions and launchable projects.
 #
 # Running sessions show Claude's state in their `claude` window:
-#   ● needs you (green)  Claude is blocked on your input          ← sorted on top
+#   ● needs you (green)  Claude is blocked on your input
 #   ● done      (cyan)   Claude finished its turn, go look
 #   ● working   (amber)  Claude is actively producing output
 #   ●           (gray)   session running, Claude not in its window
 #   ○           (dim)    project not running; Enter launches a smug session
+#
+# Sessions are listed most recently visited first. The cursor starts on the previous session, so Enter flips back.
 #
 # State comes from the @claude_state tmux option, published by the notify.mjs
 # hook on real Claude lifecycle events. Sessions started before that hook was
@@ -74,57 +76,58 @@ age() {
     printf '%ds' "$d"
   elif ((d < 3600)); then
     printf '%dm' "$((d / 60))"
-  else
+  elif ((d < 86400)); then
     printf '%dh' "$((d / 3600))"
+  else
+    printf '%dd' "$((d / 86400))"
   fi
 }
 
 # Build the candidate list. Recomputed on each call so fzf `reload` reflects
-# sessions killed via Ctrl-X. Order: waiting → working → idle → projects.
+# sessions killed via Ctrl-X. Order: sessions by last visit, then projects.
 build_list() {
-  local ACTIVE_SECS=5 now running panes NL sess cmd act st at s w c a x t d name ago
-  local blocked="" finished="" guessed="" working="" idle="" projects=""
+  local ACTIVE_SECS=5 now running panes NL sess visited cmd act st s w c a x d name ago label
+  local sessions="" projects=""
   now=$(date +%s)
   running=$(tmux list-sessions -F '#{session_name}' 2>/dev/null || true)
   panes=$(tmux list-panes -a \
-    -F '#{session_name}|#{window_name}|#{pane_current_command}|#{window_activity}|#{@claude_state}|#{@claude_at}' \
+    -F '#{session_name}|#{window_name}|#{pane_current_command}|#{window_activity}|#{@claude_state}' \
     2>/dev/null || true)
   NL=$'\n'
 
-  for sess in $running; do
+  while IFS='|' read -r visited _ sess; do
     [[ -n "$sess" ]] || continue
     cmd=""
     act=""
     st=""
-    at=""
-    while IFS='|' read -r s w c a x t; do
+    while IFS='|' read -r s w c a x; do
       if [[ "$s" == "$sess" && "$w" == "$CLAUDE_WIN" ]]; then
         cmd=$c
         act=$a
         st=$x
-        at=$t
         break
       fi
     done <<< "$panes"
-    ago=$(age "$now" "$at")
-    [[ -n "$ago" ]] && ago="  $(g 238 "$ago")"
+    ago=$(age "$now" "$visited")
+    [[ -n "$ago" ]] && ago="  $(g 238 "visited $ago ago")"
 
     if [[ -z "$cmd" ]] || is_shell "$cmd"; then
-      idle+="$(g 244 ●) $sess${TAB}switch${TAB}$sess"$'\n'
+      label="$(g 244 ●) $sess"
     # Real lifecycle state, published by the notify.mjs hook.
     elif [[ "$st" == blocked ]]; then
-      blocked+="$(g 42 ●) $sess  $(g 42 "needs you")$ago${TAB}switch${TAB}$sess"$'\n'
+      label="$(g 42 ●) $sess  $(g 42 "needs you")"
     elif [[ "$st" == done ]]; then
-      finished+="$(g 44 ●) $sess  $(g 44 done)$ago${TAB}switch${TAB}$sess"$'\n'
+      label="$(g 44 ●) $sess  $(g 44 done)"
     elif [[ "$st" == working ]]; then
-      working+="$(g 214 ●) $sess  $(g 240 working)${TAB}switch${TAB}$sess"$'\n'
+      label="$(g 214 ●) $sess  $(g 240 working)"
     # Fallback for sessions predating the hook: guess from window activity.
     elif [[ -n "$act" && $((now - act)) -le $ACTIVE_SECS ]]; then
-      working+="$(g 214 ●) $sess  $(g 240 working)${TAB}switch${TAB}$sess"$'\n'
+      label="$(g 214 ●) $sess  $(g 240 working)"
     else
-      guessed+="$(g 42 ●) $sess  $(g 42 waiting)${TAB}switch${TAB}$sess"$'\n'
+      label="$(g 42 ●) $sess  $(g 42 waiting)"
     fi
-  done
+    sessions+="$label$ago${TAB}switch${TAB}$sess"$'\n'
+  done < <(sessions_mru)
 
   while IFS= read -r d; do
     name=${d##*/}
@@ -133,7 +136,7 @@ build_list() {
     projects+="$(g 240 ○) $name${TAB}start${TAB}$d"$'\n'
   done < <(project_dirs)
 
-  printf '%s' "$blocked$finished$guessed$working$idle$projects"
+  printf '%s' "$sessions$projects"
 }
 
 # ---- list mode (initial list + fzf `reload` after a kill) -------------------
@@ -152,12 +155,15 @@ if [[ "${1:-}" == "--kill" ]]; then
 fi
 
 HEADER="$(g 42 ●) needs you   $(g 44 ●) done   $(g 214 ●) working   $(g 240 ○) launch   $(g 244 "^X kill")"
+START=1
+if inside_tmux && [[ $(sessions_mru | wc -l) -gt 1 ]]; then START=2; fi
 SEL=$("$0" --list | fzf \
   --ansi --delimiter="$TAB" --with-nth=1 \
   --header="$HEADER" --header-first \
   --prompt="🔮 " \
   --preview "'$0' --preview {}" \
   --preview-window=right,55% \
+  --bind "load:pos($START)" \
   --bind "ctrl-x:execute-silent('$0' --kill {})+reload('$0' --list)") || exit 0
 [[ -n "$SEL" ]] || exit 0
 

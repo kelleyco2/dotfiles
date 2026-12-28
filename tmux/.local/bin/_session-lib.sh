@@ -10,6 +10,12 @@ project_dirs() {
   done
 }
 
+# Emit running sessions as last_attached|id|name, most recently visited first.
+sessions_mru() {
+  tmux list-sessions -F '#{session_last_attached}|#{session_id}|#{session_name}' \
+    2>/dev/null | sort -t'|' -k1,1nr
+}
+
 # Launch (or switch into) a smug session for a project.
 #   smug_launch <name> <root>
 # Tries a named smug template first (e.g. ozone.yml), falling back to the
